@@ -1,6 +1,6 @@
 use itertools::Itertools;
 
-use renoir::operator::source::{IteratorSource, ParallelIteratorSource};
+use renoir::operator::source::{IteratorSource};
 use renoir::operator::window::{CountWindow, EventTimeWindow};
 
 use std::sync::{Arc, Mutex};
@@ -544,6 +544,97 @@ fn streaming_window_test_count_then_event_time() {
                 })
                 .collect::<Vec<_>>();
             assert_eq!(res, expected);
+        }
+    });
+}
+#[test]
+fn streaming_window_flatten_test() {
+    TestHelper::local_remote_env(|env| {
+        let s = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+        let source = IteratorSource::new(s.into_iter());
+        let res = env
+            .stream(source)
+            .window_all(CountWindow::tumbling(5))
+            .to_streaming_window()
+            .map(|x| vec![x, x * 10])
+            .flatten()
+            .fold(0, |acc, x| *acc += x)
+            .drop_key()
+            .collect_vec();
+        env.execute_blocking();
+
+        if let Some(mut res) = res.get() {
+            res.sort();
+            // finestra 1: 11 * (1+..+5) = 165, finestra 2: 11 * (6+..+10) = 440
+            assert_eq!(res, vec![165, 440]);
+        }
+    });
+}
+#[test]
+fn streaming_window_flatten_count_test() {
+    TestHelper::local_remote_env(|env| {
+        let s = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+        let source = IteratorSource::new(s.into_iter());
+        let res = env
+            .stream(source)
+            .window_all(CountWindow::tumbling(5))
+            .to_streaming_window()
+            .map(|x| vec![x, x])
+            .flatten()
+            .count()
+            .drop_key()
+            .collect_vec();
+        env.execute_blocking();
+
+        if let Some(res) = res.get() {
+            // ogni finestra ha 5 elementi, ciascuno srotolato in 2:
+            // verifica anche che WindowClosed arrivi dopo tutti gli item
+            assert_eq!(res, vec![10, 10]);
+        }
+    });
+}
+#[test]
+fn streaming_window_flat_map_test() {
+    TestHelper::local_remote_env(|env| {
+        let s = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+        let source = IteratorSource::new(s.into_iter());
+        let res = env
+            .stream(source)
+            .window_all(CountWindow::tumbling(5))
+            .to_streaming_window()
+            .flat_map(|x| vec![x, x + 100])
+            .fold(0, |acc, x| *acc += x)
+            .drop_key()
+            .collect_vec();
+        env.execute_blocking();
+
+        if let Some(mut res) = res.get() {
+            res.sort();
+            // finestra 1: 15 + (15 + 500) = 530, finestra 2: 40 + (40 + 500) = 580
+            assert_eq!(res, vec![530, 580]);
+        }
+    });
+}
+
+#[test]
+fn streaming_window_flat_map_empty_test() {
+    TestHelper::local_remote_env(|env| {
+        let s = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+        let source = IteratorSource::new(s.into_iter());
+        let res = env
+            .stream(source)
+            .window_all(CountWindow::tumbling(5))
+            .to_streaming_window()
+            .flat_map(|x| if x % 2 == 0 { vec![x] } else { vec![] })
+            .fold(0, |acc, x| *acc += x)
+            .drop_key()
+            .collect_vec();
+        env.execute_blocking();
+
+        if let Some(mut res) = res.get() {
+            res.sort();
+            // finestra 1: 2+4 = 6, finestra 2: 6+8+10 = 24
+            assert_eq!(res, vec![6, 24]);
         }
     });
 }

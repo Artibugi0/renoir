@@ -1,6 +1,10 @@
+
 use crate::operator::streaming_window::filter::Filter;
+use crate::operator::streaming_window::flat_map::FlatMap;
 use crate::operator::streaming_window::map::Map;
+use crate::operator::streaming_window::window_operators::count::Count;
 use crate::operator::streaming_window::window_operators::fold::Fold;
+use crate::operator::streaming_window::flatten::Flatten;
 use crate::operator::window::StreamingWindowDescription;
 use std::hash::Hash;
 use std::marker::PhantomData;
@@ -236,6 +240,14 @@ where
     {
         self.add_operator_and_close(|prev| Fold::new(prev, init, f))
     }
+    pub fn count(
+        self
+    ) -> KeyedStream<impl Operator<Out = (K,u64)>>
+    where 
+        I: Data,
+    {
+        self.add_operator_and_close(|prev| Count::new(prev))
+    }
 }
 
 //qui si implementano i metodi che chiudono una finestra ma ci mantengono nel contesto (risaliamo di un livello di profondità) (Riduttori)
@@ -256,6 +268,13 @@ where
         F: Fn(&mut O, I) + Send + Clone + 'static,
     {
         self.add_operator(|prev| Fold::new(prev, init, f))
+    }
+
+    pub fn count(
+        self
+    ) -> FirstClassWindowedStream<impl Operator<Out = WindowItem<K,ChainTag<T>,u64>>>
+    {
+        self.add_operator(|prev| Count::new(prev))
     }
 }
 
@@ -288,6 +307,31 @@ where
         self.add_operator(|prev| Map::new(prev, f))
     }
 
+    pub fn flatten(
+        self,
+    ) -> FirstClassWindowedStream<
+        impl Operator<Out = WindowItem<K, T, <I as IntoIterator>::Item>>>
+    where
+        I: IntoIterator,
+        <I as IntoIterator>::IntoIter: Data,
+        <I as IntoIterator>::Item: Data,
+    {
+        self.add_operator(|prev| Flatten::new(prev))
+    }
+
+    pub fn flat_map<It,F>(
+        self,
+        f:F
+    ) -> FirstClassWindowedStream<impl Operator <Out = WindowItem<K,T,<It as IntoIterator>::Item>>>
+    where 
+        It: IntoIterator,
+        It::IntoIter: Send,
+        It::Item: Data,
+        F: Fn(I) -> It + Clone + Send + 'static,
+    {
+        self.add_operator(|prev|FlatMap::new(prev, f))
+    }
+
     pub fn inspect<F>(
         self,
         f: F,
@@ -297,6 +341,7 @@ where
     {
         FirstClassWindowedStream(self.0.inspect(f), PhantomData)
     }
+
 }
 //Nested Windowing
 
