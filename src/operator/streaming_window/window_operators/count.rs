@@ -1,59 +1,70 @@
+use crate::{
+    block::{BlockStructure, OperatorStructure},
+    operator::{
+        streaming_window::streamingwindow::{ChainTag, WindowItem, WindowTag},
+        Data, DataKey, Operator, StreamElement, Timestamp,
+    },
+    ExecutionMetadata,
+};
 use std::{collections::HashMap, fmt::Display};
-use crate::{block::OperatorStructure, operator::{Data, DataKey, Operator, StreamElement, Timestamp, streaming_window::streamingwindow::{ChainTag, WindowItem, WindowTag}}};
 
 #[derive(Clone, Derivative)]
 #[derivative(Debug)]
-pub struct Count<K,T,I,Op>
-where 
-    Op:Operator<Out = WindowItem<K,T,I>>,
+pub struct Count<K, T, I, Op>
+where
+    Op: Operator<Out = WindowItem<K, T, I>>,
     K: DataKey,
-    T: WindowTag
+    T: WindowTag,
 {
-    prev:Op,
-    window_counts:HashMap<(K,T),(u64,Option<Timestamp>)>,
+    prev: Op,
+    window_counts: HashMap<(K, T), (u64, Option<Timestamp>)>,
     #[derivative(Debug = "ignore")]
     ready: Vec<StreamElement<WindowItem<K, T::Parent, u64>>>,
     received_end: bool,
     received_end_iter: bool,
-    
 }
-impl <K,T,I,Op> Display for Count <K,T,I,Op>
-where 
-    Op:Operator<Out = WindowItem<K,T,I>>,
+impl<K, T, I, Op> Display for Count<K, T, I, Op>
+where
+    Op: Operator<Out = WindowItem<K, T, I>>,
     K: DataKey,
-    T: WindowTag
+    T: WindowTag,
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} -> StreamingWindow_Count<{}>", self.prev, std::any::type_name::<I>(),)
+        write!(
+            f,
+            "{} -> StreamingWindow_Count<{}>",
+            self.prev,
+            std::any::type_name::<I>(),
+        )
     }
 }
 
-impl<K,T,I,Op> Count<K,T,I,Op>
+impl<K, T, I, Op> Count<K, T, I, Op>
 where
-    Op:Operator<Out = WindowItem<K,T,I>>,
+    Op: Operator<Out = WindowItem<K, T, I>>,
     K: DataKey,
     T: WindowTag,
-    I:Data 
+    I: Data,
 {
     pub(crate) fn new(prev: Op) -> Self {
         Count {
             prev,
             window_counts: HashMap::new(),
             ready: Vec::new(),
-            received_end:false,
-            received_end_iter:false
+            received_end: false,
+            received_end_iter: false,
         }
     }
 
     fn increment(&mut self, key: K, tag: T, ts: Option<Timestamp>) {
-        let(window_count,window_count_ts) = self
-        .window_counts
-        .entry((key,tag))
-        .or_insert_with(||(0,None));
+        let (window_count, window_count_ts) = self
+            .window_counts
+            .entry((key, tag))
+            .or_insert_with(|| (0, None));
         if let Some(ts) = ts {
             *window_count_ts = Some(window_count_ts.unwrap_or(ts).max(ts));
         }
-        *window_count +=1;
+        *window_count += 1;
     }
 }
 /// Output element for a finished window: the item moves up to the parent window.
@@ -67,8 +78,8 @@ fn emit<K, T: WindowTag>(
     StreamElement::new_item(el, count_ts)
 }
 
-impl <K,T,I,Op> Count <K,ChainTag<T>,I,Op>
-where 
+impl<K, T, I, Op> Count<K, ChainTag<T>, I, Op>
+where
     Op: Operator<Out = WindowItem<K, ChainTag<T>, I>>,
     K: DataKey,
     T: WindowTag,
@@ -84,43 +95,44 @@ where
             let close = WindowItem::new_close(key, tag.into_parent());
             return Some(StreamElement::new_item(close, ts));
         }
-        let (window_count, window_count_ts) = self.window_counts.remove(&(key.clone(), tag.clone()))?;
+        let (window_count, window_count_ts) =
+            self.window_counts.remove(&(key.clone(), tag.clone()))?;
         Some(emit(key, tag, window_count, ts.or(window_count_ts)))
     }
 }
 
-impl <K,T,I,Op> Operator for Count<K,ChainTag<T>,I,Op>
-where 
-    Op:Operator<Out = WindowItem<K,ChainTag<T>,I>>,
+impl<K, T, I, Op> Operator for Count<K, ChainTag<T>, I, Op>
+where
+    Op: Operator<Out = WindowItem<K, ChainTag<T>, I>>,
     K: DataKey,
     T: WindowTag,
-    I:Data
+    I: Data,
 {
     type Out = WindowItem<K, T, u64>;
 
-    fn setup(&mut self, metadata: &mut crate::ExecutionMetadata) {
+    fn setup(&mut self, metadata: &mut ExecutionMetadata) {
         self.prev.setup(metadata);
     }
 
     fn next(&mut self) -> StreamElement<Self::Out> {
         while !self.received_end {
-            match self.prev.next(){
+            match self.prev.next() {
                 StreamElement::Item(WindowItem::Item { key, tag, item: _ }) => {
                     self.increment(key, tag, None);
-                },
+                }
                 StreamElement::Timestamped(WindowItem::Item { key, tag, item: _ }, ts) => {
                     self.increment(key, tag, Some(ts));
-                },
+                }
                 StreamElement::Item(WindowItem::Close { key, tag }) => {
                     if let Some(el) = self.close(key, tag, None) {
                         return el;
-                    }                    
-                },
+                    }
+                }
                 StreamElement::Timestamped(WindowItem::Close { key, tag }, ts) => {
                     if let Some(el) = self.close(key, tag, Some(ts)) {
                         return el;
                     }
-                },
+                }
                 StreamElement::Terminate => self.received_end = true,
                 StreamElement::FlushAndRestart => {
                     self.received_end = true;
@@ -149,14 +161,12 @@ where
             return StreamElement::FlushAndRestart;
         }
 
-        StreamElement::Terminate        
+        StreamElement::Terminate
     }
 
-    fn structure(&self) -> crate::block::BlockStructure {
+    fn structure(&self) -> BlockStructure {
         self.prev
             .structure()
-            .add_operator(OperatorStructure::new::<u64, _>(
-                "StreamingWindow_Count",
-            ))
+            .add_operator(OperatorStructure::new::<u64, _>("StreamingWindow_Count"))
     }
 }

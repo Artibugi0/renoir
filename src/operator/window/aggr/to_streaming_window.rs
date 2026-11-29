@@ -50,7 +50,8 @@ where
 {
     pub fn to_streaming_window(
         self,
-    ) -> FirstClassWindowedStream<impl Operator<Out = WindowItem<K, ChainTag<T>, I>>, ChainTag<T>> {
+    ) -> FirstClassWindowedStream<impl Operator<Out = WindowItem<K, ChainTag<T>, I>>, ChainTag<T>>
+    {
         let stream = self.inner;
         let tgr = self.descr.build_tagger();
 

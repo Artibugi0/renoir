@@ -217,7 +217,10 @@ impl WindowTagger for EventTimeWindowTagger {
                     .take_while(|w| w.start <= ts)
                     .map(|w| {
                         w.active = true;
-                        StreamElement::Timestamped(InnerWindowItem::new_item(w.acc, item.clone()), ts)
+                        StreamElement::Timestamped(
+                            InnerWindowItem::new_item(w.acc, item.clone()),
+                            ts,
+                        )
                     })
                     .collect()
             }

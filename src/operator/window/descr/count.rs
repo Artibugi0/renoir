@@ -209,13 +209,19 @@ impl WindowTagger for CountWindowTagger {
                 let mut ret: Vec<_> = (0..k)
                     .map(|i| {
                         self.ws[i].count += 1;
-                        StreamElement::new_item(InnerWindowItem::new_item(self.ws[i].acc, item.clone()), ts)
+                        StreamElement::new_item(
+                            InnerWindowItem::new_item(self.ws[i].acc, item.clone()),
+                            ts,
+                        )
                     })
                     .collect();
 
                 if self.ws[0].count == self.size {
                     let r = self.ws.pop_front().unwrap();
-                    ret.push(StreamElement::new_item(InnerWindowItem::new_close(r.acc), ts));
+                    ret.push(StreamElement::new_item(
+                        InnerWindowItem::new_close(r.acc),
+                        ts,
+                    ));
                 }
                 ret
             }

@@ -77,9 +77,10 @@ where
             .entry((key.clone(), tag.clone()))
             .or_insert_with(|| self.tagger.init.clone());
         let ret = tagger.tag(el);
-        self.output_buffer.extend(ret.into_iter().map(|el| {
-            el.map(|el| WindowItem::from_parts(key.clone(), parent.clone(), el))
-        }));
+        self.output_buffer.extend(
+            ret.into_iter()
+                .map(|el| el.map(|el| WindowItem::from_parts(key.clone(), parent.clone(), el))),
+        );
         if closes {
             self.tagger.windows.remove(&(key.clone(), tag));
             // pass the close on, so the next level can close its own window
@@ -96,9 +97,10 @@ where
         self.tagger.windows.retain(|(key, tag), tagger| {
             let ret = tagger.tag(el.as_system().expect("not an item"));
             let parent = parent_of(tag);
-            self.output_buffer.extend(ret.into_iter().map(|el| {
-                el.map(|el| WindowItem::from_parts(key.clone(), parent.clone(), el))
-            }));
+            self.output_buffer
+                .extend(ret.into_iter().map(|el| {
+                    el.map(|el| WindowItem::from_parts(key.clone(), parent.clone(), el))
+                }));
             !tagger.recycle()
         });
         self.output_buffer
