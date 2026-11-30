@@ -11,6 +11,7 @@ use crate::stream::Stream;
 use crate::KeyedStream;
 use std::hash::Hash;
 use std::marker::PhantomData;
+use std::ops::AddAssign;
 
 use crate::operator::Operator;
 
@@ -177,11 +178,11 @@ impl<P: WindowTag> WindowTag for ChainTag<P> {
     }
 }
 
-pub struct FirstClassWindowedStream<Op, T = ChainTag<NoTag>>(Stream<Op>, PhantomData<T>)
+pub struct FirstClassWindowedStream<Op, T>(Stream<Op>, PhantomData<T>)
 where
     Op: Operator;
 
-impl<Op> FirstClassWindowedStream<Op>
+impl<Op, T> FirstClassWindowedStream<Op, T>
 where
     Op: Operator,
 {
@@ -207,7 +208,7 @@ where
 }
 
 //qui si implementano i metodi che fanno uscire lo stream dal contesto di FirstClass (Close + Riduttori)
-impl<K, I, Op> FirstClassWindowedStream<Op>
+impl<K, I, Op, T> FirstClassWindowedStream<Op, T>
 where
     Op: Operator<Out = WindowItem<K, ChainTag<NoTag>, I>>,
     K: DataKey,
@@ -237,25 +238,38 @@ impl<K, I, Op> FirstClassWindowedStream<Op, ChainTag<NoTag>>
 where
     Op: Operator<Out = WindowItem<K, ChainTag<NoTag>, I>> + 'static,
     K: DataKey,
+    I: Data,
 {
     pub fn fold<O, F>(self, init: O, f: F) -> KeyedStream<impl Operator<Out = (K, O)>>
     where
-        I: Data,
         O: Data,
         F: Fn(&mut O, I) + Data + 'static,
     {
         self.add_operator_and_close(|prev| Fold::new(prev, init, f))
     }
     pub fn count(self) -> KeyedStream<impl Operator<Out = (K, u64)>>
-    where
-        I: Data,
-    {
+where {
         self.add_operator_and_close(|prev| Count::new(prev))
     }
-    pub fn close(self) -> KeyedStream<impl Operator<Out = (K, I)>>
+    pub fn sum(self) -> KeyedStream<impl Operator<Out = (K, I)>>
     where
-        I: Data,
+        I: Default + AddAssign,
     {
+        self.add_operator_and_close(|prev| Fold::new(prev, I::default(), |acc, x| *acc += x))
+    }
+    pub fn max(self) -> KeyedStream<impl Operator<Out = (K, I)>>
+    where
+        I: Ord,
+    {
+        self.add_operator_and_close(|prev| {
+            let fold = Fold::new(prev, None, |acc: &mut Option<I>, x: I| {
+                *acc = acc.take().max(Some(x));
+            });
+            Map::new(fold, |max: Option<I>| max.expect("Window is empty!"))
+        })
+    }
+    pub fn close(self) -> KeyedStream<impl Operator<Out = (K, I)>>
+where {
         self.add_operator_and_close(|prev| Close::new(prev))
     }
 }
@@ -272,7 +286,7 @@ where
         self,
         init: O,
         f: F,
-    ) -> FirstClassWindowedStream<impl Operator<Out = WindowItem<K, ChainTag<T>, O>>>
+    ) -> FirstClassWindowedStream<impl Operator<Out = WindowItem<K, ChainTag<T>, O>>, ChainTag<T>>
     where
         O: Data,
         F: Fn(&mut O, I) + Send + Clone + 'static,
@@ -282,13 +296,39 @@ where
 
     pub fn count(
         self,
-    ) -> FirstClassWindowedStream<impl Operator<Out = WindowItem<K, ChainTag<T>, u64>>> {
+    ) -> FirstClassWindowedStream<impl Operator<Out = WindowItem<K, ChainTag<T>, u64>>, ChainTag<T>>
+    {
         self.add_operator(|prev| Count::new(prev))
+    }
+
+    pub fn sum(
+        self,
+    ) -> FirstClassWindowedStream<impl Operator<Out = WindowItem<K, ChainTag<T>, I>>, ChainTag<T>>
+    where
+        I: Default + AddAssign,
+    {
+        self.add_operator(|prev| Fold::new(prev, I::default(), |acc, x| *acc += x))
+    }
+    pub fn max(
+        self,
+    ) -> FirstClassWindowedStream<impl Operator<Out = WindowItem<K, ChainTag<T>, I>>, ChainTag<T>>
+    where
+        I: Ord,
+        T: 'static,
+        Op: 'static,
+    {
+        self.add_operator(|prev| {
+            let fold = Fold::new(prev, None, |acc: &mut Option<I>, x: I| {
+                *acc = acc.take().max(Some(x));
+            });
+            FlatMap::new(fold, |max: Option<I>| max)
+        })
     }
 
     pub fn close(
         self,
-    ) -> FirstClassWindowedStream<impl Operator<Out = WindowItem<K, ChainTag<T>, I>>> {
+    ) -> FirstClassWindowedStream<impl Operator<Out = WindowItem<K, ChainTag<T>, I>>, ChainTag<T>>
+    {
         self.add_operator(|prev| Close::new(prev))
     }
 }
@@ -305,7 +345,7 @@ where
     pub fn filter<F>(
         self,
         predicate: F,
-    ) -> FirstClassWindowedStream<impl Operator<Out = WindowItem<K, T, I>>>
+    ) -> FirstClassWindowedStream<impl Operator<Out = WindowItem<K, T, I>>, T>
     where
         F: Fn(&I) -> bool + Clone + Send + 'static,
     {
@@ -315,7 +355,7 @@ where
     pub fn map<O: Data, F>(
         self,
         f: F,
-    ) -> FirstClassWindowedStream<impl Operator<Out = WindowItem<K, T, O>>>
+    ) -> FirstClassWindowedStream<impl Operator<Out = WindowItem<K, T, O>>, T>
     where
         F: Fn(I) -> O + Send + Clone + 'static,
     {
@@ -324,7 +364,7 @@ where
 
     pub fn flatten(
         self,
-    ) -> FirstClassWindowedStream<impl Operator<Out = WindowItem<K, T, <I as IntoIterator>::Item>>>
+    ) -> FirstClassWindowedStream<impl Operator<Out = WindowItem<K, T, <I as IntoIterator>::Item>>, T>
     where
         I: IntoIterator,
         <I as IntoIterator>::IntoIter: Data,
@@ -336,7 +376,10 @@ where
     pub fn flat_map<It, F>(
         self,
         f: F,
-    ) -> FirstClassWindowedStream<impl Operator<Out = WindowItem<K, T, <It as IntoIterator>::Item>>>
+    ) -> FirstClassWindowedStream<
+        impl Operator<Out = WindowItem<K, T, <It as IntoIterator>::Item>>,
+        T,
+    >
     where
         It: IntoIterator,
         It::IntoIter: Send,
@@ -349,7 +392,7 @@ where
     pub fn inspect<F>(
         self,
         f: F,
-    ) -> FirstClassWindowedStream<impl Operator<Out = WindowItem<K, T, I>>>
+    ) -> FirstClassWindowedStream<impl Operator<Out = WindowItem<K, T, I>>, T>
     where
         F: FnMut(&Op::Out) + Send + Clone + 'static,
     {
