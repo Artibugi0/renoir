@@ -10,6 +10,10 @@ pub use all::AllWindow;
 mod event_time;
 #[cfg(feature = "timestamp")]
 pub use event_time::EventTimeWindow;
+#[cfg(feature = "timestamp")]
+mod event_time_session;
+#[cfg(feature = "timestamp")]
+pub use event_time_session::EventTimeSessionWindow;
 
 mod processing_time;
 pub use processing_time::ProcessingTimeWindow;

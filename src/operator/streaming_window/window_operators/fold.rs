@@ -12,8 +12,8 @@ use crate::scheduler::ExecutionMetadata;
 /// timestamped with the timestamp of the `Close` (the end of the window), if it has one, otherwise
 /// with the largest timestamp of the folded items.
 /// Watermarks are forwarded immediately: results of closed windows always precede them.
-/// At the end of the stream the accumulators of windows that are still open are emitted too.
-/// The `Close` of a window is consumed, the one of the enclosing window is forwarded.
+/// The `Close` of a window is consumed, the one of the enclosing window is forwarded. Windows that
+/// are dropped by the window definition (e.g. incomplete exact count windows) emit nothing.
 #[derive(Clone, Derivative)]
 #[derivative(Debug)]
 pub struct Fold<K, T, I, O, F, Op>
@@ -28,8 +28,6 @@ where
     fold: F,
     init: O,
     accumulators: HashMap<(K, T), (O, Option<Timestamp>)>,
-    #[derivative(Debug = "ignore")]
-    ready: Vec<StreamElement<WindowItem<K, T::Parent, O>>>,
     received_end: bool,
     received_end_iter: bool,
 }
@@ -68,7 +66,6 @@ where
             fold,
             init,
             accumulators: HashMap::new(),
-            ready: Vec::new(),
             received_end: false,
             received_end_iter: false,
         }
@@ -113,7 +110,10 @@ where
         ts: Option<Timestamp>,
     ) -> Option<StreamElement<WindowItem<K, T, O>>> {
         if tag.is_parent_tag() {
-            // all the sub-windows of the enclosing window were already emitted
+            // the sub-windows that were not closed are the ones the window definition dropped
+            // shortcut: scans all the accumulators, index them by parent tag if this gets hot
+            self.accumulators
+                .retain(|(k, t), _| !(*k == key && t.get_parent() == tag.get_parent()));
             let close = WindowItem::new_close(key, tag.into_parent());
             return Some(StreamElement::new_item(close, ts));
         }
@@ -167,16 +167,7 @@ where
             }
         }
 
-        // end of stream: emit the windows that were never closed
-        self.ready.extend(
-            self.accumulators
-                .drain()
-                .map(|((key, tag), (acc, ts))| emit(key, tag, acc, ts)),
-        );
-
-        if let Some(elem) = self.ready.pop() {
-            return elem;
-        }
+        self.accumulators.clear();
 
         // the end was not really the end... just the end of one iteration!
         if self.received_end_iter {

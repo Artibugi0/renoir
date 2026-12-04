@@ -1,13 +1,22 @@
 use itertools::Itertools;
 
-use renoir::operator::source::{IteratorSource};
-use renoir::operator::window::{CountWindow, EventTimeWindow};
+use renoir::operator::source::IteratorSource;
+use renoir::operator::window::{CountWindow, EventTimeSessionWindow, EventTimeWindow};
 
 use std::sync::{Arc, Mutex};
 
 use renoir::block::Replication;
 
 use super::utils::{TestHelper, TimestampRecorder};
+
+/// Product over the windows of width `width` (aligned to multiples of it) of the sum of `range`.
+fn product_of_sums(range: std::ops::Range<u64>, width: u64) -> u64 {
+    range
+        .into_group_map_by(|x| x / width)
+        .values()
+        .map(|g| g.iter().sum::<u64>())
+        .product()
+}
 
 #[test]
 fn test_first_window() {
@@ -417,7 +426,7 @@ fn streaming_window_test_nested_event_time() {
             .add_timestamps(|&x| x as i64, |_, &ts| Some(ts))
             .window_all(EventTimeWindow::tumbling(10))
             .to_streaming_window()
-            // the last inner window of each outer window ends after the outer one: [8, 12)
+            // inner windows are aligned to multiples of 4, so they are cut by the outer window: [8, 12) -> [10, 12)
             .window(EventTimeWindow::tumbling(4))
             .to_streaming_window()
             .fold(0, |acc, x| *acc += x)
@@ -430,12 +439,9 @@ fn streaming_window_test_nested_event_time() {
         env.execute_blocking();
 
         if let Some(res) = res.get() {
-            // outer windows of 10 items, split in inner windows of 4, 4 and 2 items
+            // outer windows of 10 items, split in inner windows aligned to multiples of 4
             let expected = (0..4u64)
-                .map(|w| {
-                    let s = w * 10;
-                    (s..s + 4).sum::<u64>() * (s + 4..s + 8).sum::<u64>() * (s + 8..s + 10).sum::<u64>()
-                })
+                .map(|w| product_of_sums(w * 10..w * 10 + 10, 4))
                 .collect::<Vec<_>>();
             assert_eq!(res, expected);
 
@@ -487,7 +493,6 @@ fn streaming_window_test_event_time_then_count() {
 
 /// Same as above with exact count windows: the incomplete window must be dropped.
 #[test]
-#[ignore = "Fold keeps the accumulators of dropped windows and emits them at the end of the stream"]
 fn streaming_window_test_event_time_then_exact_count() {
     TestHelper::local_remote_env(|env| {
         let res = env
@@ -508,7 +513,9 @@ fn streaming_window_test_event_time_then_exact_count() {
             let expected = (0..4u64)
                 .map(|w| {
                     let s = w * 10;
-                    (s..s + 3).sum::<u64>() * (s + 3..s + 6).sum::<u64>() * (s + 6..s + 9).sum::<u64>()
+                    (s..s + 3).sum::<u64>()
+                        * (s + 3..s + 6).sum::<u64>()
+                        * (s + 6..s + 9).sum::<u64>()
                 })
                 .collect::<Vec<_>>();
             assert_eq!(res, expected);
@@ -536,12 +543,7 @@ fn streaming_window_test_count_then_event_time() {
 
         if let Some(res) = res.get() {
             let expected = (0..4u64)
-                .map(|w| {
-                    let s = w * 10;
-                    (s..s + 4).sum::<u64>()
-                        * (s + 4..s + 8).sum::<u64>()
-                        * (s + 8..s + 10).sum::<u64>()
-                })
+                .map(|w| product_of_sums(w * 10..w * 10 + 10, 4))
                 .collect::<Vec<_>>();
             assert_eq!(res, expected);
         }
@@ -635,6 +637,108 @@ fn streaming_window_flat_map_empty_test() {
             res.sort();
             // finestra 1: 2+4 = 6, finestra 2: 6+8+10 = 24
             assert_eq!(res, vec![6, 24]);
+        }
+    });
+}
+
+/// Event time windows are aligned to multiples of their size, whatever the first timestamp is.
+#[test]
+fn streaming_window_test_event_time_aligned() {
+    TestHelper::local_remote_env(|env| {
+        let res = env
+            .stream(IteratorSource::new(3..23i64))
+            .add_timestamps(|&x| x, |_, &ts| Some(ts))
+            .window_all(EventTimeWindow::tumbling(10))
+            .to_streaming_window()
+            .sum()
+            .drop_key()
+            .collect_vec();
+
+        env.execute_blocking();
+
+        if let Some(res) = res.get() {
+            assert_eq!(
+                res,
+                vec![(3..10).sum::<i64>(), (10..20).sum(), (20..23).sum()]
+            );
+        }
+    });
+}
+
+/// The state of `rich_map` restarts with every window.
+#[test]
+fn streaming_window_rich_map_test() {
+    TestHelper::local_remote_env(|env| {
+        let res = env
+            .stream(IteratorSource::new(0..9u64))
+            .window_all(CountWindow::tumbling(3))
+            .to_streaming_window()
+            .rich_map(0, |sum, x| {
+                *sum += x;
+                *sum
+            })
+            .close()
+            .drop_key()
+            .collect_vec();
+
+        env.execute_blocking();
+
+        if let Some(res) = res.get() {
+            assert_eq!(res, vec![0, 1, 3, 3, 7, 12, 6, 13, 21]);
+        }
+    });
+}
+
+#[test]
+fn streaming_window_avg_test() {
+    TestHelper::local_remote_env(|env| {
+        let res = env
+            .stream(IteratorSource::new(0..8u32))
+            .window_all(CountWindow::tumbling(4))
+            .to_streaming_window()
+            .avg()
+            .drop_key()
+            .collect_vec();
+
+        env.execute_blocking();
+
+        if let Some(res) = res.get() {
+            assert_eq!(res, vec![1.5, 5.5]);
+        }
+    });
+}
+
+/// Sessions (gap 30) inside days (1440): the session across midnight is cut in two.
+/// Timestamps in minutes: day 0 has 1400..1425, day 1 has 1445..1460 and 1600..1610.
+#[test]
+fn streaming_window_test_sessions_in_days() {
+    TestHelper::local_remote_env(|env| {
+        let res = env
+            .stream(IteratorSource::new(
+                vec![1400i64, 1410, 1425, 1445, 1460, 1600, 1610].into_iter(),
+            ))
+            .add_timestamps(|&x| x, |_, &ts| Some(ts))
+            .window_all(EventTimeWindow::tumbling(1440))
+            .to_streaming_window()
+            .window(EventTimeSessionWindow::new(30))
+            .to_streaming_window()
+            .fold((i64::MAX, i64::MIN), |(first, last), ts| {
+                *first = (*first).min(ts);
+                *last = (*last).max(ts);
+            })
+            .map(|(first, last)| last - first)
+            .fold((0u64, 0i64), |(sessions, active), span| {
+                *sessions += 1;
+                *active += span;
+            })
+            .drop_key()
+            .collect_vec();
+
+        env.execute_blocking();
+
+        if let Some(res) = res.get() {
+            // (sessions, active minutes) of each day
+            assert_eq!(res, vec![(1, 25), (2, 25)]);
         }
     });
 }

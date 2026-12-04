@@ -2,6 +2,7 @@ use crate::operator::streaming_window::filter::Filter;
 use crate::operator::streaming_window::flat_map::FlatMap;
 use crate::operator::streaming_window::flatten::Flatten;
 use crate::operator::streaming_window::map::Map;
+use crate::operator::streaming_window::rich_map::RichMap;
 use crate::operator::streaming_window::window_operators::close::Close;
 use crate::operator::streaming_window::window_operators::count::Count;
 use crate::operator::streaming_window::window_operators::fold::Fold;
@@ -257,6 +258,19 @@ where {
     {
         self.add_operator_and_close(|prev| Fold::new(prev, I::default(), |acc, x| *acc += x))
     }
+    /// Mean of the items of each window.
+    pub fn avg(self) -> KeyedStream<impl Operator<Out = (K, f64)>>
+    where
+        I: Into<f64>,
+    {
+        self.add_operator_and_close(|prev| {
+            let fold = Fold::new(prev, (0f64, 0u64), |(sum, n), x: I| {
+                *sum += x.into();
+                *n += 1;
+            });
+            Map::new(fold, |(sum, n)| sum / n as f64)
+        })
+    }
     pub fn max(self) -> KeyedStream<impl Operator<Out = (K, I)>>
     where
         I: Ord,
@@ -309,6 +323,21 @@ where
     {
         self.add_operator(|prev| Fold::new(prev, I::default(), |acc, x| *acc += x))
     }
+    /// Mean of the items of each window.
+    pub fn avg(
+        self,
+    ) -> FirstClassWindowedStream<impl Operator<Out = WindowItem<K, ChainTag<T>, f64>>, ChainTag<T>>
+    where
+        I: Into<f64>,
+    {
+        self.add_operator(|prev| {
+            let fold = Fold::new(prev, (0f64, 0u64), |(sum, n), x: I| {
+                *sum += x.into();
+                *n += 1;
+            });
+            Map::new(fold, |(sum, n)| sum / n as f64)
+        })
+    }
     pub fn max(
         self,
     ) -> FirstClassWindowedStream<impl Operator<Out = WindowItem<K, ChainTag<T>, I>>, ChainTag<T>>
@@ -360,6 +389,19 @@ where
         F: Fn(I) -> O + Send + Clone + 'static,
     {
         self.add_operator(|prev| Map::new(prev, f))
+    }
+
+    /// Like `map`, with a state that is reset (cloned from `init`) for every window.
+    pub fn rich_map<S: Data, O: Data, F>(
+        self,
+        init: S,
+        f: F,
+    ) -> FirstClassWindowedStream<impl Operator<Out = WindowItem<K, T, O>>, T>
+    where
+        T: WindowTag,
+        F: Fn(&mut S, I) -> O + Send + Clone + 'static,
+    {
+        self.add_operator(|prev| RichMap::new(prev, init, f))
     }
 
     pub fn flatten(

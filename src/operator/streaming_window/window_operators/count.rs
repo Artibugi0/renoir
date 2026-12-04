@@ -18,8 +18,6 @@ where
 {
     prev: Op,
     window_counts: HashMap<(K, T), (u64, Option<Timestamp>)>,
-    #[derivative(Debug = "ignore")]
-    ready: Vec<StreamElement<WindowItem<K, T::Parent, u64>>>,
     received_end: bool,
     received_end_iter: bool,
 }
@@ -50,7 +48,6 @@ where
         Count {
             prev,
             window_counts: HashMap::new(),
-            ready: Vec::new(),
             received_end: false,
             received_end_iter: false,
         }
@@ -91,7 +88,10 @@ where
         ts: Option<Timestamp>,
     ) -> Option<StreamElement<WindowItem<K, T, u64>>> {
         if tag.is_parent_tag() {
-            // all the sub-windows of the enclosing window were already emitted
+            // the sub-windows that were not closed are the ones the window definition dropped
+            // shortcut: scans all the counters, index them by parent tag if this gets hot
+            self.window_counts
+                .retain(|(k, t), _| !(*k == key && t.get_parent() == tag.get_parent()));
             let close = WindowItem::new_close(key, tag.into_parent());
             return Some(StreamElement::new_item(close, ts));
         }
@@ -143,16 +143,7 @@ where
                 StreamElement::FlushBatch => {}
             }
         }
-        // end of stream: emit the windows that were never closed
-        self.ready.extend(
-            self.window_counts
-                .drain()
-                .map(|((key, tag), (acc, ts))| emit(key, tag, acc, ts)),
-        );
-
-        if let Some(elem) = self.ready.pop() {
-            return elem;
-        }
+        self.window_counts.clear();
 
         // the end was not really the end... just the end of one iteration!
         if self.received_end_iter {

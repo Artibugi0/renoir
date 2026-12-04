@@ -5,6 +5,21 @@ use nanorand::{Rng, WyRand};
 use super::super::*;
 use crate::operator::{Data, StreamElement, Timestamp};
 
+/// Start of the next window to allocate for an item at `ts`, after the one starting at `last`.
+///
+/// Windows are aligned to multiples of `slide`: the first one is the earliest containing `ts`.
+fn next_window_start(
+    last: Option<Timestamp>,
+    ts: Timestamp,
+    size: Timestamp,
+    slide: Timestamp,
+) -> Timestamp {
+    match last {
+        Some(last) => last + slide,
+        None => (ts - size).div_euclid(slide) * slide + slide,
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct EventTimeWindowManager<A>
 where
@@ -21,11 +36,8 @@ impl<A: WindowAccumulator> EventTimeWindowManager<A> {
         assert!(self.last_watermark.map(|w| ts >= w).unwrap_or(true));
 
         while self.ws.back().map(|b| b.start < ts).unwrap_or(true) {
-            let mut next_start = self.ws.back().map(|b| b.start + self.slide).unwrap_or(ts);
-            // Skip empty windows
-            if let Some(w) = self.last_watermark {
-                next_start += (w - next_start).max(0) / self.slide * self.slide
-            }
+            let next_start =
+                next_window_start(self.ws.back().map(|b| b.start), ts, self.size, self.slide);
 
             log::trace!("New window {}..{}", next_start, next_start + self.size);
             self.ws.push_back(Slot::new(
@@ -187,11 +199,8 @@ impl EventTimeWindowTagger {
         assert!(self.last_watermark.map(|w| ts >= w).unwrap_or(true));
 
         while self.ws.back().map(|b| b.start < ts).unwrap_or(true) {
-            let mut next_start = self.ws.back().map(|b| b.start + self.slide).unwrap_or(ts);
-            // Skip empty windows
-            if let Some(w) = self.last_watermark {
-                next_start += (w - next_start).max(0) / self.slide * self.slide
-            }
+            let next_start =
+                next_window_start(self.ws.back().map(|b| b.start), ts, self.size, self.slide);
 
             log::trace!("New window {}..{}", next_start, next_start + self.size);
             self.ws.push_back(Slot::new(
@@ -287,8 +296,13 @@ mod tests {
 
         received.sort();
 
-        let expected: Vec<Vec<_>> =
-            vec![(1..50).collect(), (40..90).collect(), (80..100).collect()];
+        // windows are aligned to multiples of 4: [-4, 1) [0, 5) [4, 9) [8, 13)
+        let expected: Vec<Vec<_>> = vec![
+            (1..10).collect(),
+            (1..50).collect(),
+            (40..90).collect(),
+            (80..100).collect(),
+        ];
         assert_eq!(received, expected)
     }
 
@@ -312,7 +326,26 @@ mod tests {
 
         received.sort();
 
-        let expected: Vec<Vec<_>> = vec![vec![1], vec![15, 16], vec![30, 31]];
+        // windows are aligned to multiples of 4: [0, 5) [12, 17) [16, 21) [28, 33)
+        let expected: Vec<Vec<_>> = vec![vec![1], vec![15, 16], vec![16], vec![30, 31]];
         assert_eq!(received, expected)
+    }
+
+    /// A watermark must not make the next item miss the sliding windows that still contain it.
+    #[test]
+    fn event_time_window_item_after_watermark() {
+        let window = EventTimeWindow::sliding(10, 2);
+
+        let fold = Fold::new(Vec::new(), |v, &el| v.push(el));
+        let mut manager = window.build_manager(fold);
+
+        let mut received = Vec::new();
+        save_result!(manager.process(StreamElement::Timestamped(0, 0)), received);
+        save_result!(manager.process(StreamElement::Watermark(8)), received);
+        save_result!(manager.process(StreamElement::Timestamped(9, 9)), received);
+        save_result!(manager.process(StreamElement::FlushAndRestart), received);
+
+        // windows starting at 0, 2, 4, 6, 8 contain the item at 9
+        assert_eq!(received.iter().filter(|w| w.contains(&9)).count(), 5);
     }
 }
